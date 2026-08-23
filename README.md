@@ -1,6 +1,6 @@
 # grok-build-livepatch
 
-Hard-ban Grok Build general-purpose/explore, hard-kill workflows, hard-kill foreign CLI settings clones (Cursor/Claude/Codex).
+Hard-ban Grok Build general-purpose/explore, hard-kill workflows, hard-kill foreign CLI settings clones (Cursor/Claude/Codex). PATH product name: **grok-titanium**.
 
 ## Patches (applied in order)
 
@@ -9,8 +9,10 @@ Hard-ban Grok Build general-purpose/explore, hard-kill workflows, hard-kill fore
 | 0001-ban-generic-subagents.patch | GP/explore hard-ban at spawn |
 | 0002-kill-workflows.patch | resolve_workflows() always false |
 | 0003-kill-foreign-cli-compat.patch | resolve_compat_config() all cells false |
+| 0004-concurrency-64.patch | host concurrent cap 64; ignore remote 4-slot pin |
+| 0005-no-explore-plan-ads.patch | do not advertise banned explore/GP as spawn types |
 
-Native `.grok` / `.agents` discovery is unaffected.
+Native `.grok` / `.agents` discovery is unaffected. No 0006.
 
 ## Install
 
@@ -19,8 +21,10 @@ git clone https://github.com/VeigaPunk/grok-build-livepatch.git
 cd grok-build-livepatch
 ./scripts/check-and-patch.sh
 # Manual patching is the default. Optional 6h scheduling and CLI links:
-./scripts/install-timer.sh --link-bin
+./scripts/install-timer.sh --link-bin   # ~/.grok/bin/grok + grok-titanium
 ```
+
+`--link-bin` lands **grok-titanium** on PATH (`~/.local/bin/grok-titanium` → livepatched ELF).
 
 Config: [docs/cli-config.toml](docs/cli-config.toml)
 

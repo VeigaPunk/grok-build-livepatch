@@ -36,13 +36,11 @@ cd ~/Projects/grok-build-livepatch && ./scripts/install-timer.sh
 
 ## xbgst-stack `install-host.sh`
 
-Installs host files without configuring a timer by default. Pass
-`--install-timer` to opt in; timer setup then prefers
-`$HOME/Projects/grok-build-livepatch` when present.
-Force the stack copy with `GROK_LIVEPATCH_FORCE_STACK_LP=1`.
-
-If install-host was rebased to marketplace-first, re-run Projects
-`install-timer.sh` (SCRIPT_ROOT wins over a stale stamp).
+Marketplace-first. Installs host files without configuring a timer by default.
+Pass `--install-timer` to opt in; timer ROOT binds to the stack `livepatch/`
+via `GROK_LIVEPATCH_ROOT=$LP`. Fail-closes if `fnm` is missing. PATH-links
+`gx-teams` and `xbgst-mailbox`. `--link-bin` grok-titanium when the livepatch
+ELF exists (no cargo rebuild).
 
 ## Active CLI
 
@@ -55,9 +53,11 @@ Opt out: set `REPLACE_BIN=0` on the user unit.
 ./scripts/gates.sh                      # fails if install binary lacks ban string
 ```
 
-`--link-bin` also installs the **Grok Titanium** host name (Codex Titanium twin):
+`--link-bin` installs the **grok-titanium** product name (Codex Titanium twin):
 
-- `~/.local/opt/grok-titanium/grok` → livepatched binary
-- `~/.local/bin/grok-titanium` → that opt link
+- `~/.local/opt/grok-titanium/grok` → livepatched binary (series 0001–0005)
+- `~/.local/bin/grok-titanium` → that opt link (PATH)
 
-Resolve: `GROK_BIN` → `grok-titanium` → `grok`. Same ban; first livepatch iteration is the host binary.
+Resolve: `GROK_BIN` → `grok-titanium` → `grok`. Same ban; first livepatch iteration is the host binary. The PATH name is `grok-titanium`, not a HOST.md-only alias.
+
+`install-host.sh` (marketplace `xbgst-stack`) fail-closes without `fnm`, PATH-links `gx-teams` + `xbgst-mailbox` from `integrations/gx-teams`, and runs `--link-bin` when the livepatch ELF exists. Spawn isolation is fnm multishells always. Do not GC `fnm_multishells`. JSONL mailbox is a log; live DM is ACP.
