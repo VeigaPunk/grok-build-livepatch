@@ -1,0 +1,1217 @@
+diff --git a/crates/codegen/xai-grok-agent/src/config.rs b/crates/codegen/xai-grok-agent/src/config.rs
+index 591a1e8..9e7f94c 100644
+--- a/crates/codegen/xai-grok-agent/src/config.rs
++++ b/crates/codegen/xai-grok-agent/src/config.rs
+@@ -277,6 +277,9 @@ fn default_grok_build_toolset() -> ToolServerConfig {
+             (&grok_build::SchedulerDeleteTool).into(),
+             (&grok_build::SchedulerListTool).into(),
+             (&grok_build::MonitorTool).into(),
++            ToolConfig::from(&grok_build::SendMessageTool).with_name("SendMessage"),
++            ToolConfig::from(&grok_build::SpecialistTool).with_name("specialist"),
++            ToolConfig::from(&grok_build::XbgstTool).with_name("xbgst"),
+             (&search_tool::SearchTool).into(),
+             (&use_tool::UseTool).into(),
+             (&grok_build::UpdateGoalTool).into(),
+@@ -413,6 +416,9 @@ fn grok_build_plan_toolset() -> ToolServerConfig {
+             (&grok_build::SchedulerDeleteTool).into(),
+             (&grok_build::SchedulerListTool).into(),
+             (&grok_build::MonitorTool).into(),
++            ToolConfig::from(&grok_build::SendMessageTool).with_name("SendMessage"),
++            ToolConfig::from(&grok_build::SpecialistTool).with_name("specialist"),
++            ToolConfig::from(&grok_build::XbgstTool).with_name("xbgst"),
+             (&search_tool::SearchTool).into(),
+             (&use_tool::UseTool).into(),
+             (&grok_build::UpdateGoalTool).into(),
+@@ -498,6 +504,9 @@ fn grok_build_plan_no_subagents_toolset() -> ToolServerConfig {
+             (&grok_build::SchedulerDeleteTool).into(),
+             (&grok_build::SchedulerListTool).into(),
+             (&grok_build::MonitorTool).into(),
++            ToolConfig::from(&grok_build::SendMessageTool).with_name("SendMessage"),
++            ToolConfig::from(&grok_build::SpecialistTool).with_name("specialist"),
++            ToolConfig::from(&grok_build::XbgstTool).with_name("xbgst"),
+             (&search_tool::SearchTool).into(),
+             (&use_tool::UseTool).into(),
+             (&grok_build::UpdateGoalTool).into(),
+@@ -531,6 +540,9 @@ fn grok_build_ask_user_toolset() -> ToolServerConfig {
+             (&grok_build::SchedulerDeleteTool).into(),
+             (&grok_build::SchedulerListTool).into(),
+             (&grok_build::MonitorTool).into(),
++            ToolConfig::from(&grok_build::SendMessageTool).with_name("SendMessage"),
++            ToolConfig::from(&grok_build::SpecialistTool).with_name("specialist"),
++            ToolConfig::from(&grok_build::XbgstTool).with_name("xbgst"),
+             (&search_tool::SearchTool).into(),
+             (&use_tool::UseTool).into(),
+             (&grok_build::UpdateGoalTool).into(),
+diff --git a/crates/codegen/xai-grok-telemetry/src/external/schema.rs b/crates/codegen/xai-grok-telemetry/src/external/schema.rs
+index 2f165ee..d3f8382 100644
+--- a/crates/codegen/xai-grok-telemetry/src/external/schema.rs
++++ b/crates/codegen/xai-grok-telemetry/src/external/schema.rs
+@@ -628,6 +628,9 @@ pub(crate) const BUILTIN_TOOL_NAMES: &[&str] = &[
+     "memory_search",
+     "memory_get",
+     "update_goal",
++    "SendMessage",
++    "specialist",
++    "xbgst",
+ ];
+ 
+ /// Default `tool_name` reduction: built-ins pass verbatim, MCP-qualified
+diff --git a/crates/codegen/xai-grok-tools/src/implementations/grok_build/mod.rs b/crates/codegen/xai-grok-tools/src/implementations/grok_build/mod.rs
+index ccbab15..22a7049 100644
+--- a/crates/codegen/xai-grok-tools/src/implementations/grok_build/mod.rs
++++ b/crates/codegen/xai-grok-tools/src/implementations/grok_build/mod.rs
+@@ -33,6 +33,7 @@ pub mod video_gen;
+ pub mod web_fetch;
+ pub mod web_search;
+ pub mod workflow;
++pub mod xbgst_mailbox_tools;
+ pub use ask_user_question::AskUserQuestionTool;
+ pub use bash::BashTool;
+ pub use deploy_app::{AppBuilderDeployerConfig, DEPLOY_APP_TOOL_NAME};
+@@ -68,3 +69,4 @@ pub use video_gen::{
+ pub use web_fetch::{WebFetchClient, WebFetchConfig, WebFetchParams, WebFetchTool};
+ pub use web_search::WebSearchTool;
+ pub use workflow::{WORKFLOW_TOOL_NAME, WorkflowTool};
++pub use xbgst_mailbox_tools::{SendMessageTool, SpecialistTool, XbgstTool};
+diff --git a/crates/codegen/xai-grok-tools/src/implementations/grok_build/xbgst_mailbox_tools/mod.rs b/crates/codegen/xai-grok-tools/src/implementations/grok_build/xbgst_mailbox_tools/mod.rs
+new file mode 100644
+index 0000000..ebfaf89
+--- /dev/null
++++ b/crates/codegen/xai-grok-tools/src/implementations/grok_build/xbgst_mailbox_tools/mod.rs
+@@ -0,0 +1,1122 @@
++//! PATH wrappers for the gx-teams JSONL mailbox and OS specialists.
++//!
++//! `SendMessage` execs `GX_TEAMS_BIN`/`gx-teams` and `XBGST_MAILBOX_BIN`/
++//! `xbgst-mailbox`. JSONL is a log, not live DM, not proof of delivery.
++//! `specialist` execs `gx-teams spawn` with `env -u GX_L1` (never `spawn_subagent`).
++//! `xbgst` is status-only. Unknown ops error. CLI refuse is the nuke wall.
++
++use std::path::{Path, PathBuf};
++use std::process::Stdio;
++
++use crate::types::output::ToolOutput;
++use crate::types::requirements::{Expr, ToolRequirement};
++use crate::types::tool::{ToolKind, ToolNamespace};
++use crate::types::tool_io::ToolInput;
++
++const SEND_MESSAGE_TOOL_NAME: &str = "SendMessage";
++const SPECIALIST_TOOL_NAME: &str = "specialist";
++const XBGST_TOOL_NAME: &str = "xbgst";
++
++const NAME_RE: &str = r"^gx-[A-Za-z0-9][A-Za-z0-9_-]{0,58}$";
++
++const DENY_NAMES: &[&str] = &[
++    "xask",
++    "general-purpose",
++    "explore",
++    "claude",
++    "teamcreate",
++];
++
++const SEND_MESSAGE_DESCRIPTION: &str = r#"Send a message to an OS teammate via gx-teams dm, or read the last JSONL log line.
++
++JSONL is a log, not live DM, not proof of delivery. Do not pretend the recipient has read it. A stdout `sent` means the log line was appended.
++
++- `to` (required): teammate inbox / pane name
++- `text` (required): body; ignored when op=last
++- `team` (optional): default $GX_TEAM, else error "team required"
++- `op`: "send" (default) or "last"
++- `live` (bool, default false): if true, gx-teams dm may attempt the existing ACP fifo; missing fifo is not failure. Default JSONL-only.
++
++Identity is $GX_TEAMMATE_NAME else lead (this tool does not pass --from).
++"#;
++
++const SPECIALIST_DESCRIPTION: &str = r#"Spawn an OS teammate pane via gx-teams (not spawn_subagent).
++
++- `name` (required): must match ^gx-[A-Za-z0-9][A-Za-z0-9_-]{0,58}$
++- `prompt` (required): grok -p body
++- `team` (optional): default $GX_TEAM, else xbgst
++- `description` (optional): 3-5 words for telemetry/debug
++
++Exec: env -u GX_L1 gx-teams spawn --team T --name N -- cmd <GROK_BIN> --always-approve --no-subagents -p <prompt>
++GROK_BIN env else grok-titanium else grok.
++
++Denied (do not spawn): xask, general-purpose, explore, claude, TeamCreate (case-insensitive); missing gx- prefix; team 0 or 1.
++
++If gx-teams prints hardcap, return that error. Never retry as spawn_subagent. Never fall back to in-process TaskTool.
++"#;
++
++const XBGST_DESCRIPTION: &str = r#"Read gx-teams team status (config.json). Status-only.
++
++- `op` (required): status
++- `team` (optional): default $GX_TEAM; error "team required" if unset
++
++Unknown ops error. Inbox last-line is SendMessage.op=last, not this tool.
++nuke / approved / axes / audit are not registered here. CLI refuse is the nuke wall. Do not exec argv.
++"#;
++
++#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
++pub struct SendMessageInput {
++    #[schemars(description = "Teammate name / inbox id.")]
++    pub to: String,
++    #[schemars(description = "Message text. Ignored when op=last.")]
++    pub text: String,
++    #[serde(default)]
++    #[schemars(description = "Team id. Default $GX_TEAM; error if unset.")]
++    pub team: Option<String>,
++    #[serde(default)]
++    #[schemars(description = "send (default) writes gx-teams dm; last reads the inbox JSONL log.")]
++    pub op: Option<String>,
++    #[serde(default)]
++    #[schemars(
++        description = "If true, gx-teams dm may attempt ACP fifo (missing fifo is not failure). Default false."
++    )]
++    pub live: Option<bool>,
++}
++
++#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
++pub struct SendMessageOutput {
++    pub success: bool,
++    pub op: String,
++    pub team: String,
++    pub to: String,
++    /// `"skipped"` or `"attempted"`.
++    pub live: String,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub record: Option<serde_json::Value>,
++    pub message: String,
++}
++
++impl xai_tool_runtime::ToolOutput for SendMessageOutput {}
++
++impl From<SendMessageInput> for ToolInput {
++    fn from(value: SendMessageInput) -> Self {
++        ToolInput::Dynamic(serde_json::to_value(value).unwrap_or(serde_json::Value::Null))
++    }
++}
++
++impl From<SendMessageOutput> for ToolOutput {
++    fn from(output: SendMessageOutput) -> Self {
++        ToolOutput::Text(output.message.into())
++    }
++}
++
++#[derive(Debug, Default)]
++pub struct SendMessageTool;
++
++impl crate::types::tool_metadata::ToolMetadata for SendMessageTool {
++    fn kind(&self) -> ToolKind {
++        ToolKind::Other
++    }
++
++    fn tool_namespace(&self) -> ToolNamespace {
++        ToolNamespace::GrokBuild
++    }
++
++    fn description_template(&self) -> &str {
++        SEND_MESSAGE_DESCRIPTION
++    }
++
++    fn requires_expr(&self) -> Expr<ToolRequirement> {
++        Expr::True
++    }
++}
++
++impl xai_tool_runtime::Tool for SendMessageTool {
++    type Args = SendMessageInput;
++    type Output = SendMessageOutput;
++
++    fn id(&self) -> xai_tool_protocol::ToolId {
++        xai_tool_protocol::ToolId::new(SEND_MESSAGE_TOOL_NAME).expect("valid tool id")
++    }
++
++    fn description(
++        &self,
++        _ctx: &::xai_tool_runtime::ListToolsContext,
++    ) -> xai_tool_types::ToolDescription {
++        xai_tool_types::ToolDescription::new(
++            SEND_MESSAGE_TOOL_NAME,
++            crate::types::tool_metadata::ToolMetadata::sanitized_description_template(self),
++        )
++    }
++
++    fn capabilities(&self) -> xai_tool_protocol::ToolCapabilities {
++        xai_tool_protocol::ToolCapabilities {
++            is_read_only: false,
++            tool_scope: Some(xai_tool_protocol::ToolScope::Write),
++            ..Default::default()
++        }
++    }
++
++    #[tracing::instrument(name = "tool.SendMessage", skip_all)]
++    async fn run(
++        &self,
++        _ctx: xai_tool_runtime::ToolCallContext,
++        input: SendMessageInput,
++    ) -> Result<SendMessageOutput, xai_tool_runtime::ToolError> {
++        send_message(input).await
++    }
++}
++
++#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
++pub struct SpecialistInput {
++    #[schemars(description = "Pane name. Must match gx- prefix regex.")]
++    pub name: String,
++    #[schemars(description = "Prompt body for grok -p.")]
++    pub prompt: String,
++    #[serde(default)]
++    #[schemars(description = "Team id. Default $GX_TEAM, else xbgst.")]
++    pub team: Option<String>,
++    #[serde(default)]
++    #[schemars(description = "Optional 3-5 word label.")]
++    pub description: Option<String>,
++}
++
++#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
++pub struct SpecialistOutput {
++    pub success: bool,
++    pub team: String,
++    pub name: String,
++    pub message: String,
++}
++
++impl xai_tool_runtime::ToolOutput for SpecialistOutput {}
++
++impl From<SpecialistInput> for ToolInput {
++    fn from(value: SpecialistInput) -> Self {
++        ToolInput::Dynamic(serde_json::to_value(value).unwrap_or(serde_json::Value::Null))
++    }
++}
++
++impl From<SpecialistOutput> for ToolOutput {
++    fn from(output: SpecialistOutput) -> Self {
++        ToolOutput::Text(output.message.into())
++    }
++}
++
++#[derive(Debug, Default)]
++pub struct SpecialistTool;
++
++impl crate::types::tool_metadata::ToolMetadata for SpecialistTool {
++    fn kind(&self) -> ToolKind {
++        ToolKind::Other
++    }
++
++    fn tool_namespace(&self) -> ToolNamespace {
++        ToolNamespace::GrokBuild
++    }
++
++    fn description_template(&self) -> &str {
++        SPECIALIST_DESCRIPTION
++    }
++
++    fn requires_expr(&self) -> Expr<ToolRequirement> {
++        Expr::True
++    }
++}
++
++impl xai_tool_runtime::Tool for SpecialistTool {
++    type Args = SpecialistInput;
++    type Output = SpecialistOutput;
++
++    fn id(&self) -> xai_tool_protocol::ToolId {
++        xai_tool_protocol::ToolId::new(SPECIALIST_TOOL_NAME).expect("valid tool id")
++    }
++
++    fn description(
++        &self,
++        _ctx: &::xai_tool_runtime::ListToolsContext,
++    ) -> xai_tool_types::ToolDescription {
++        xai_tool_types::ToolDescription::new(
++            SPECIALIST_TOOL_NAME,
++            crate::types::tool_metadata::ToolMetadata::sanitized_description_template(self),
++        )
++    }
++
++    fn capabilities(&self) -> xai_tool_protocol::ToolCapabilities {
++        xai_tool_protocol::ToolCapabilities {
++            is_read_only: false,
++            tool_scope: Some(xai_tool_protocol::ToolScope::Write),
++            ..Default::default()
++        }
++    }
++
++    #[tracing::instrument(name = "tool.specialist", skip_all)]
++    async fn run(
++        &self,
++        _ctx: xai_tool_runtime::ToolCallContext,
++        input: SpecialistInput,
++    ) -> Result<SpecialistOutput, xai_tool_runtime::ToolError> {
++        specialist(input).await
++    }
++}
++
++#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
++pub struct XbgstInput {
++    #[schemars(description = "status only. Unknown ops error.")]
++    pub op: String,
++    #[serde(default)]
++    #[schemars(description = "Team id. Default $GX_TEAM.")]
++    pub team: Option<String>,
++}
++
++#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
++pub struct XbgstOutput {
++    pub success: bool,
++    pub op: String,
++    pub team: String,
++    pub message: String,
++}
++
++impl xai_tool_runtime::ToolOutput for XbgstOutput {}
++
++impl From<XbgstInput> for ToolInput {
++    fn from(value: XbgstInput) -> Self {
++        ToolInput::Dynamic(serde_json::to_value(value).unwrap_or(serde_json::Value::Null))
++    }
++}
++
++impl From<XbgstOutput> for ToolOutput {
++    fn from(output: XbgstOutput) -> Self {
++        ToolOutput::Text(output.message.into())
++    }
++}
++
++#[derive(Debug, Default)]
++pub struct XbgstTool;
++
++impl crate::types::tool_metadata::ToolMetadata for XbgstTool {
++    fn kind(&self) -> ToolKind {
++        ToolKind::Other
++    }
++
++    fn tool_namespace(&self) -> ToolNamespace {
++        ToolNamespace::GrokBuild
++    }
++
++    fn description_template(&self) -> &str {
++        XBGST_DESCRIPTION
++    }
++
++    fn requires_expr(&self) -> Expr<ToolRequirement> {
++        Expr::True
++    }
++}
++
++impl xai_tool_runtime::Tool for XbgstTool {
++    type Args = XbgstInput;
++    type Output = XbgstOutput;
++
++    fn id(&self) -> xai_tool_protocol::ToolId {
++        xai_tool_protocol::ToolId::new(XBGST_TOOL_NAME).expect("valid tool id")
++    }
++
++    fn description(
++        &self,
++        _ctx: &::xai_tool_runtime::ListToolsContext,
++    ) -> xai_tool_types::ToolDescription {
++        xai_tool_types::ToolDescription::new(
++            XBGST_TOOL_NAME,
++            crate::types::tool_metadata::ToolMetadata::sanitized_description_template(self),
++        )
++    }
++
++    fn capabilities(&self) -> xai_tool_protocol::ToolCapabilities {
++        xai_tool_protocol::ToolCapabilities {
++            is_read_only: true,
++            tool_scope: Some(xai_tool_protocol::ToolScope::Read),
++            ..Default::default()
++        }
++    }
++
++    #[tracing::instrument(name = "tool.xbgst", skip_all)]
++    async fn run(
++        &self,
++        _ctx: xai_tool_runtime::ToolCallContext,
++        input: XbgstInput,
++    ) -> Result<XbgstOutput, xai_tool_runtime::ToolError> {
++        xbgst(input).await
++    }
++}
++
++fn teams_bin() -> PathBuf {
++    std::env::var_os("GX_TEAMS_BIN")
++        .map(PathBuf::from)
++        .filter(|p| !p.as_os_str().is_empty())
++        .unwrap_or_else(|| PathBuf::from("gx-teams"))
++}
++
++fn mailbox_bin() -> PathBuf {
++    std::env::var_os("XBGST_MAILBOX_BIN")
++        .map(PathBuf::from)
++        .filter(|p| !p.as_os_str().is_empty())
++        .unwrap_or_else(|| PathBuf::from("xbgst-mailbox"))
++}
++
++fn grok_bin() -> PathBuf {
++    if let Some(s) = std::env::var_os("GROK_BIN").filter(|s| !s.is_empty()) {
++        return PathBuf::from(s);
++    }
++    which::which("grok-titanium").unwrap_or_else(|_| PathBuf::from("grok"))
++}
++
++fn state_root() -> PathBuf {
++    if let Some(s) = std::env::var_os("GX_TEAMS_STATE") {
++        if !s.is_empty() {
++            return PathBuf::from(s);
++        }
++    }
++    dirs::home_dir()
++        .unwrap_or_else(|| PathBuf::from("."))
++        .join(".gx-teams")
++}
++
++fn inbox_dir(team: &str) -> PathBuf {
++    state_root().join(team).join("inboxes")
++}
++
++fn inbox_path(team: &str, to: &str) -> PathBuf {
++    inbox_dir(team).join(format!("{to}.jsonl"))
++}
++
++fn require_inboxes(team: &str) -> Result<PathBuf, xai_tool_runtime::ToolError> {
++    let dir = inbox_dir(team);
++    if dir.is_dir() {
++        Ok(dir)
++    } else {
++        Err(xai_tool_runtime::ToolError::custom(
++            "missing_inboxes",
++            format!("missing inboxes dir for team {team}"),
++        ))
++    }
++}
++
++fn resolve_team(team: Option<&str>) -> Result<String, xai_tool_runtime::ToolError> {
++    if let Some(t) = team.map(str::trim).filter(|s| !s.is_empty()) {
++        return Ok(t.to_string());
++    }
++    match std::env::var("GX_TEAM") {
++        Ok(t) if !t.trim().is_empty() => Ok(t.trim().to_string()),
++        _ => Err(xai_tool_runtime::ToolError::invalid_arguments(
++            "team required",
++        )),
++    }
++}
++
++fn resolve_team_or_xbgst(team: Option<&str>) -> String {
++    if let Some(t) = team.map(str::trim).filter(|s| !s.is_empty()) {
++        return t.to_string();
++    }
++    match std::env::var("GX_TEAM") {
++        Ok(t) if !t.trim().is_empty() => t.trim().to_string(),
++        _ => "xbgst".to_string(),
++    }
++}
++
++fn resolve_op(op: Option<&str>) -> Result<&'static str, xai_tool_runtime::ToolError> {
++    match op
++        .map(str::trim)
++        .filter(|s| !s.is_empty())
++        .unwrap_or("send")
++    {
++        "send" => Ok("send"),
++        "last" => Ok("last"),
++        other => Err(xai_tool_runtime::ToolError::invalid_arguments(format!(
++            "op must be send or last, got {other}"
++        ))),
++    }
++}
++
++fn tool_id(name: &str) -> xai_tool_protocol::ToolId {
++    xai_tool_protocol::ToolId::new(name).expect("valid")
++}
++
++async fn exec_named(
++    bin: &Path,
++    args: &[&str],
++    tool: &str,
++) -> Result<(String, String, i32), xai_tool_runtime::ToolError> {
++    exec_named_opts(bin, args, tool, false).await
++}
++
++async fn exec_named_opts(
++    bin: &Path,
++    args: &[&str],
++    tool: &str,
++    unset_gx_l1: bool,
++) -> Result<(String, String, i32), xai_tool_runtime::ToolError> {
++    let mut cmd = tokio::process::Command::new(bin);
++    cmd.args(args)
++        .stdin(Stdio::null())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped());
++    if unset_gx_l1 {
++        cmd.env_remove("GX_L1");
++    }
++    let output = cmd.output().await.map_err(|e| {
++        xai_tool_runtime::ToolError::execution(
++            tool_id(tool),
++            format!("failed to exec {}: {e}", bin.display()),
++        )
++    })?;
++    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
++    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
++    let code = output.status.code().unwrap_or(-1);
++    Ok((stdout, stderr, code))
++}
++
++async fn exec_bin(
++    bin: &Path,
++    args: &[&str],
++) -> Result<(String, String, i32), xai_tool_runtime::ToolError> {
++    exec_named(bin, args, SEND_MESSAGE_TOOL_NAME).await
++}
++
++async fn mailbox_last(
++    team: &str,
++    to: &str,
++) -> Result<serde_json::Value, xai_tool_runtime::ToolError> {
++    require_inboxes(team)?;
++    let path = inbox_path(team, to);
++    let path_s = path.to_string_lossy();
++    let bin = mailbox_bin();
++    let (stdout, stderr, code) = exec_bin(&bin, &["last", path_s.as_ref()]).await?;
++    if code != 0 {
++        return Err(xai_tool_runtime::ToolError::execution(
++            tool_id(SEND_MESSAGE_TOOL_NAME),
++            format!("xbgst-mailbox last failed (exit {code}): {}", stderr.trim()),
++        ));
++    }
++    let line = stdout.trim();
++    if line.is_empty() {
++        return Err(xai_tool_runtime::ToolError::execution(
++            tool_id(SEND_MESSAGE_TOOL_NAME),
++            "xbgst-mailbox last returned empty",
++        ));
++    }
++    serde_json::from_str(line).map_err(|e| {
++        xai_tool_runtime::ToolError::execution(
++            tool_id(SEND_MESSAGE_TOOL_NAME),
++            format!("mailbox last is not JSON: {e}"),
++        )
++    })
++}
++
++/// Exec helper: `op=send` → gx-teams dm; `op=last` → xbgst-mailbox last.
++/// Tool never passes `--from`; identity is `$GX_TEAMMATE_NAME` else lead.
++pub async fn send_message(
++    input: SendMessageInput,
++) -> Result<SendMessageOutput, xai_tool_runtime::ToolError> {
++    let to = input.to.trim();
++    if to.is_empty() {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(
++            "to is required",
++        ));
++    }
++    let team = resolve_team(input.team.as_deref())?;
++    let op = resolve_op(input.op.as_deref())?;
++    let live_requested = input.live.unwrap_or(false);
++    let live = if live_requested {
++        "attempted"
++    } else {
++        "skipped"
++    };
++
++    if op == "last" {
++        let record = mailbox_last(&team, to).await?;
++        let message = format!(
++            "last JSONL object for {to} on team {team} (JSONL is a log, not live DM, not proof of delivery): {record}"
++        );
++        return Ok(SendMessageOutput {
++            success: true,
++            op: op.to_string(),
++            team,
++            to: to.to_string(),
++            live: live.to_string(),
++            record: Some(record),
++            message,
++        });
++    }
++
++    if input.text.is_empty() {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(
++            "text is required",
++        ));
++    }
++    require_inboxes(&team)?;
++
++    let bin = teams_bin();
++    // Never pass --from; env wins. CLI --from is harness-only when env is unset.
++    let (stdout, stderr, code) = exec_bin(
++        &bin,
++        &["dm", "--team", &team, "--to", to, "--text", &input.text],
++    )
++    .await?;
++    if code != 0 {
++        return Err(xai_tool_runtime::ToolError::execution(
++            tool_id(SEND_MESSAGE_TOOL_NAME),
++            format!("gx-teams dm failed (exit {code}): {}", stderr.trim()),
++        ));
++    }
++    if !stdout.contains("sent") {
++        return Err(xai_tool_runtime::ToolError::execution(
++            tool_id(SEND_MESSAGE_TOOL_NAME),
++            format!("gx-teams dm stdout missing sent: {}", stdout.trim()),
++        ));
++    }
++
++    let record = mailbox_last(&team, to).await.ok();
++    let rec_txt = record
++        .as_ref()
++        .map(|v| v.to_string())
++        .unwrap_or_else(|| "null".to_string());
++    let message = format!(
++        "logged to JSONL (JSONL is a log, not live DM, not proof of delivery). sent. live={live}. record={rec_txt}"
++    );
++    Ok(SendMessageOutput {
++        success: true,
++        op: op.to_string(),
++        team,
++        to: to.to_string(),
++        live: live.to_string(),
++        record,
++        message,
++    })
++}
++
++fn denied_specialist_name(name: &str) -> Option<&'static str> {
++    let lower = name.to_ascii_lowercase();
++    DENY_NAMES
++        .iter()
++        .copied()
++        .find(|d| lower == *d)
++}
++
++fn valid_specialist_name(name: &str) -> bool {
++    let rest = match name.strip_prefix("gx-") {
++        Some(r) => r,
++        None => return false,
++    };
++    let mut chars = rest.chars();
++    match chars.next() {
++        Some(c) if c.is_ascii_alphanumeric() => {}
++        _ => return false,
++    }
++    let mut n = 1usize;
++    for c in chars {
++        if !(c.is_ascii_alphanumeric() || c == '_' || c == '-') {
++            return false;
++        }
++        n += 1;
++        if n > 59 {
++            return false;
++        }
++    }
++    true
++}
++
++fn refuse_operator_team(team: &str) -> Result<(), xai_tool_runtime::ToolError> {
++    if team == "0" || team == "1" {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(format!(
++            "denied team: {team}"
++        )));
++    }
++    Ok(())
++}
++
++/// OS pane spawn via gx-teams. Never `spawn_subagent`.
++pub async fn specialist(
++    input: SpecialistInput,
++) -> Result<SpecialistOutput, xai_tool_runtime::ToolError> {
++    let name = input.name.trim();
++    if name.is_empty() {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(
++            "name is required",
++        ));
++    }
++    if let Some(denied) = denied_specialist_name(name) {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(format!(
++            "denied name: {denied}"
++        )));
++    }
++    if !valid_specialist_name(name) {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(format!(
++            "name must match {NAME_RE}"
++        )));
++    }
++    let prompt = input.prompt.trim();
++    if prompt.is_empty() {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(
++            "prompt is required",
++        ));
++    }
++    let team = resolve_team_or_xbgst(input.team.as_deref());
++    refuse_operator_team(&team)?;
++
++    let bin = teams_bin();
++    let mut owned: Vec<String> = vec![
++        "spawn".into(),
++        "--team".into(),
++        team.clone(),
++        "--name".into(),
++        name.to_string(),
++        "--".into(),
++        "cmd".into(),
++    ];
++    let override_cmd = std::env::var("XBGST_SPECIALIST_CMD")
++        .ok()
++        .map(|s| s.trim().to_string())
++        .filter(|s| !s.is_empty());
++    if let Some(cmd) = override_cmd {
++        owned.extend(cmd.split_whitespace().map(str::to_string));
++    } else {
++        owned.push(grok_bin().to_string_lossy().into_owned());
++        owned.push("--always-approve".into());
++        owned.push("--no-subagents".into());
++        owned.push("-p".into());
++        owned.push(prompt.to_string());
++    }
++    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
++    let (stdout, stderr, code) =
++        exec_named_opts(&bin, &refs, SPECIALIST_TOOL_NAME, true).await?;
++    let combined = format!("{stdout}{stderr}");
++    if combined.to_ascii_lowercase().contains("hardcap") {
++        return Err(xai_tool_runtime::ToolError::execution(
++            tool_id(SPECIALIST_TOOL_NAME),
++            if stderr.to_ascii_lowercase().contains("hardcap") {
++                stderr
++            } else {
++                stdout
++            },
++        ));
++    }
++    if code != 0 {
++        return Err(xai_tool_runtime::ToolError::execution(
++            tool_id(SPECIALIST_TOOL_NAME),
++            format!("gx-teams spawn failed (exit {code}): {}", stderr.trim()),
++        ));
++    }
++    let label = input
++        .description
++        .as_deref()
++        .map(str::trim)
++        .filter(|s| !s.is_empty())
++        .unwrap_or("");
++    let message = if label.is_empty() {
++        stdout
++    } else {
++        format!("{label}: {stdout}")
++    };
++    Ok(SpecialistOutput {
++        success: true,
++        team,
++        name: name.to_string(),
++        message,
++    })
++}
++
++/// Status-only. `mailbox_last` is `SendMessage.op=last`. Unknown ops error.
++pub async fn xbgst(
++    input: XbgstInput,
++) -> Result<XbgstOutput, xai_tool_runtime::ToolError> {
++    let op = input.op.trim();
++    if op.is_empty() {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(
++            "op is required",
++        ));
++    }
++    if op == "mailbox_last" {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(
++            "mailbox_last is SendMessage.op=last",
++        ));
++    }
++    if op != "status" {
++        return Err(xai_tool_runtime::ToolError::invalid_arguments(format!(
++            "unknown op: {op} (xbgst is status-only; nuke is CLI refuse, not this tool)"
++        )));
++    }
++    let team = resolve_team(input.team.as_deref())?;
++    let path = state_root().join(&team).join("config.json");
++    let body = std::fs::read_to_string(&path).map_err(|e| {
++        xai_tool_runtime::ToolError::execution(
++            tool_id(XBGST_TOOL_NAME),
++            format!("read {}: {e}", path.display()),
++        )
++    })?;
++    Ok(XbgstOutput {
++        success: true,
++        op: "status".to_string(),
++        team,
++        message: body,
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::os::unix::fs::PermissionsExt;
++    use std::sync::Mutex;
++
++    static ENV_LOCK: Mutex<()> = Mutex::new(());
++
++    struct EnvRestore {
++        pairs: Vec<(&'static str, Option<String>)>,
++    }
++
++    impl EnvRestore {
++        fn set(pairs: &[(&'static str, Option<&str>)]) -> Self {
++            let mut stored = Vec::new();
++            for (k, v) in pairs {
++                stored.push((*k, std::env::var(*k).ok()));
++                unsafe {
++                    match v {
++                        Some(val) => std::env::set_var(*k, val),
++                        None => std::env::remove_var(*k),
++                    }
++                }
++            }
++            Self { pairs: stored }
++        }
++    }
++
++    impl Drop for EnvRestore {
++        fn drop(&mut self) {
++            for (k, old) in &self.pairs {
++                unsafe {
++                    match old {
++                        Some(v) => std::env::set_var(*k, v),
++                        None => std::env::remove_var(*k),
++                    }
++                }
++            }
++        }
++    }
++
++    fn write_exec(path: &Path, body: &str) {
++        std::fs::write(path, body).unwrap();
++        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
++    }
++
++    fn deny_name_err(name: &str) -> String {
++        let err = futures::executor::block_on(specialist(SpecialistInput {
++            name: name.to_string(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        }))
++        .unwrap_err();
++        err.to_string()
++    }
++
++    #[tokio::test]
++    async fn send_message_stub_path() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let tmp = tempfile::tempdir().unwrap();
++        let state = tmp.path().join("state");
++        let team = "mailtools";
++        let to = "gx-labrat-ping";
++        let inbox_dir = state.join(team).join("inboxes");
++        std::fs::create_dir_all(&inbox_dir).unwrap();
++
++        let gx = tmp.path().join("gx-teams");
++        write_exec(
++            &gx,
++            r#"#!/usr/bin/env bash
++set -euo pipefail
++op="${1:-}"; shift || true
++team=""; to=""; text=""
++while [[ $# -gt 0 ]]; do
++  case "$1" in
++    --team) team="${2:-}"; shift 2 ;;
++    --to) to="${2:-}"; shift 2 ;;
++    --text) text="${2:-}"; shift 2 ;;
++    --from) echo "unknown dm arg: --from" >&2; exit 1 ;;
++    *) echo "unknown dm arg: $1" >&2; exit 1 ;;
++  esac
++done
++[[ "$op" == "dm" ]] || { echo "stub: expected dm" >&2; exit 2; }
++state="${GX_TEAMS_STATE:-$HOME/.gx-teams}"
++inbox_dir="$state/$team/inboxes"
++[[ -d "$inbox_dir" ]] || { echo "missing inboxes dir for team $team" >&2; exit 1; }
++printf '%s\n' "{\"ts\":\"2026-01-01T00:00:00Z\",\"id\":\"stub\",\"from\":\"lead\",\"to\":\"$to\",\"type\":\"dm\",\"text\":\"$text\"}" >>"$inbox_dir/${to}.jsonl"
++printf 'sent\n'
++"#,
++        );
++
++        let mb = tmp.path().join("xbgst-mailbox");
++        write_exec(
++            &mb,
++            r#"#!/usr/bin/env bash
++set -euo pipefail
++[[ "${1:-}" == "last" ]] || { echo "stub: expected last" >&2; exit 2; }
++path="${2:-}"
++[[ -f "$path" ]] || { echo "missing inbox $path" >&2; exit 1; }
++tail -n 1 "$path"
++"#,
++        );
++
++        let _env = EnvRestore::set(&[
++            ("GX_TEAMS_BIN", Some(gx.to_str().unwrap())),
++            ("XBGST_MAILBOX_BIN", Some(mb.to_str().unwrap())),
++            ("GX_TEAMS_STATE", Some(state.to_str().unwrap())),
++            ("GX_TEAM", Some(team)),
++        ]);
++
++        let out = send_message(SendMessageInput {
++            to: to.to_string(),
++            text: "hi".to_string(),
++            team: Some(team.to_string()),
++            op: None,
++            live: None,
++        })
++        .await
++        .expect("send_message helper");
++
++        assert!(out.success, "helper success");
++        assert_eq!(out.op, "send");
++        assert_eq!(out.live, "skipped");
++        assert_eq!(out.to, to);
++        assert_eq!(out.team, team);
++        let rec = out.record.expect("jsonl object");
++        assert_eq!(rec["text"], "hi");
++        assert_eq!(rec["to"], to);
++        assert_eq!(rec["from"], "lead");
++        assert!(
++            out.message
++                .contains("JSONL is a log, not live DM, not proof of delivery"),
++            "model-facing copy: {}",
++            out.message
++        );
++
++        let last = send_message(SendMessageInput {
++            to: to.to_string(),
++            text: "ignored".to_string(),
++            team: None,
++            op: Some("last".into()),
++            live: Some(false),
++        })
++        .await
++        .expect("op=last");
++        assert_eq!(last.record.unwrap()["text"], "hi");
++    }
++
++    #[tokio::test]
++    async fn specialist_denies_xask() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let err = specialist(SpecialistInput {
++            name: "xask".into(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        })
++        .await
++        .unwrap_err();
++        assert!(
++            err.to_string().contains("denied name: xask"),
++            "{}",
++            err
++        );
++    }
++
++    #[tokio::test]
++    async fn specialist_denies_general_purpose() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let err = specialist(SpecialistInput {
++            name: "general-purpose".into(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        })
++        .await
++        .unwrap_err();
++        assert!(
++            err.to_string().contains("denied name: general-purpose"),
++            "{}",
++            err
++        );
++        let err = specialist(SpecialistInput {
++            name: "General-Purpose".into(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        })
++        .await
++        .unwrap_err();
++        assert!(err.to_string().contains("denied name: general-purpose"));
++    }
++
++    #[tokio::test]
++    async fn specialist_denies_explore() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let err = specialist(SpecialistInput {
++            name: "explore".into(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        })
++        .await
++        .unwrap_err();
++        assert!(err.to_string().contains("denied name: explore"), "{}", err);
++        let err = specialist(SpecialistInput {
++            name: "EXPLORE".into(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        })
++        .await
++        .unwrap_err();
++        assert!(err.to_string().contains("denied name: explore"));
++    }
++
++    #[tokio::test]
++    async fn specialist_requires_gx_prefix() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let err = specialist(SpecialistInput {
++            name: "bob".into(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        })
++        .await
++        .unwrap_err();
++        let s = err.to_string();
++        assert!(s.contains("gx-"), "{s}");
++        assert!(s.contains(NAME_RE) || s.contains("must match"), "{s}");
++    }
++
++    #[tokio::test]
++    async fn xbgst_status_ok() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let tmp = tempfile::tempdir().unwrap();
++        let state = tmp.path().join("state");
++        let team = "mailtools";
++        std::fs::create_dir_all(state.join(team)).unwrap();
++        let cfg = r#"{"team":"mailtools","status":"ok"}"#;
++        std::fs::write(state.join(team).join("config.json"), cfg).unwrap();
++        let _env = EnvRestore::set(&[
++            ("GX_TEAMS_STATE", Some(state.to_str().unwrap())),
++            ("GX_TEAM", Some(team)),
++        ]);
++        let out = xbgst(XbgstInput {
++            op: "status".into(),
++            team: Some(team.into()),
++        })
++        .await
++        .expect("status");
++        assert!(out.success);
++        assert_eq!(out.op, "status");
++        assert_eq!(out.team, team);
++        assert!(out.message.contains("mailtools"), "{}", out.message);
++        assert!(out.message.contains("ok"), "{}", out.message);
++    }
++
++    #[tokio::test]
++    async fn xbgst_rejects_nuke_op() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let _env = EnvRestore::set(&[("GX_TEAM", Some("mailtools"))]);
++        let err = xbgst(XbgstInput {
++            op: "nuke".into(),
++            team: Some("mailtools".into()),
++        })
++        .await
++        .unwrap_err();
++        let s = err.to_string();
++        assert!(
++            s.to_ascii_lowercase().contains("unknown")
++                || s.contains("status-only")
++                || s.contains("op must be status"),
++            "{s}"
++        );
++        assert!(!s.contains("judge_ops_forbidden"), "{s}");
++        let err = xbgst(XbgstInput {
++            op: "approved".into(),
++            team: Some("mailtools".into()),
++        })
++        .await
++        .unwrap_err();
++        let s = err.to_string();
++        assert!(s.to_ascii_lowercase().contains("unknown"), "{s}");
++        assert!(!s.contains("gate"), "{s}");
++    }
++
++    #[tokio::test]
++    async fn specialist_surfaces_hardcap() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let tmp = tempfile::tempdir().unwrap();
++        let gx = tmp.path().join("gx-teams");
++        write_exec(
++            &gx,
++            r#"#!/usr/bin/env bash
++echo "hardcap 16: session gx-teams-mailtools already has 16 panes" >&2
++exit 1
++"#,
++        );
++        let _env = EnvRestore::set(&[
++            ("GX_TEAMS_BIN", Some(gx.to_str().unwrap())),
++            ("XBGST_SPECIALIST_CMD", Some("echo PING-OK")),
++            ("GX_TEAM", Some("mailtools")),
++        ]);
++        let err = specialist(SpecialistInput {
++            name: "gx-labrat-ping".into(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        })
++        .await
++        .unwrap_err();
++        let s = err.to_string();
++        assert!(s.contains("hardcap"), "{s}");
++        assert!(!s.contains("spawn_subagent"), "{s}");
++    }
++
++    #[tokio::test]
++    async fn specialist_unsets_gx_l1() {
++        let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
++        let tmp = tempfile::tempdir().unwrap();
++        let gx = tmp.path().join("gx-teams");
++        write_exec(
++            &gx,
++            r#"#!/usr/bin/env bash
++echo "GX_L1=${GX_L1-UNSET}"
++echo spawned
++"#,
++        );
++        let _env = EnvRestore::set(&[
++            ("GX_TEAMS_BIN", Some(gx.to_str().unwrap())),
++            ("XBGST_SPECIALIST_CMD", Some("echo PING-OK")),
++            ("GX_TEAM", Some("mailtools")),
++            ("GX_L1", Some("1")),
++        ]);
++        let out = specialist(SpecialistInput {
++            name: "gx-labrat-ping".into(),
++            prompt: "hi".into(),
++            team: Some("mailtools".into()),
++            description: None,
++        })
++        .await
++        .expect("spawn");
++        assert!(out.success);
++        assert!(
++            out.message.contains("GX_L1=UNSET"),
++            "child must not inherit GX_L1: {}",
++            out.message
++        );
++        assert!(!out.message.contains("spawn_subagent"), "{}", out.message);
++    }
++
++    #[test]
++    fn deny_name_helper_xask_case() {
++        assert!(deny_name_err("XASK").contains("denied name: xask"));
++        assert!(deny_name_err("claude").contains("denied name: claude"));
++        assert!(deny_name_err("TeamCreate").contains("denied name: teamcreate"));
++    }
++}
+diff --git a/crates/codegen/xai-grok-tools/src/registry/types.rs b/crates/codegen/xai-grok-tools/src/registry/types.rs
+index b443999..b352894 100644
+--- a/crates/codegen/xai-grok-tools/src/registry/types.rs
++++ b/crates/codegen/xai-grok-tools/src/registry/types.rs
+@@ -712,6 +712,9 @@ impl ToolRegistryBuilder {
+                 grok_build::ask_user_question::AskUserQuestionParams,
+             >();
+         b.register::<grok_build::MonitorTool>();
++        b.register::<grok_build::SendMessageTool>();
++        b.register::<grok_build::SpecialistTool>();
++        b.register::<grok_build::XbgstTool>();
+         b.register::<grok_build::SchedulerCreateTool>();
+         b.register::<grok_build::SchedulerDeleteTool>();
+         b.register::<grok_build::SchedulerListTool>();

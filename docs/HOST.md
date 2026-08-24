@@ -55,8 +55,17 @@ Opt out: set `REPLACE_BIN=0` on the user unit.
 
 `--link-bin` installs the **grok-titanium** product name (Codex Titanium twin):
 
-- `~/.local/opt/grok-titanium/grok` → livepatched binary (series 0001–0005)
+- `~/.local/opt/grok-titanium/grok` → livepatched binary (series 0001–0006)
 - `~/.local/bin/grok-titanium` → that opt link (PATH)
+
+| Patch | Effect |
+|-------|--------|
+| 0001-ban-generic-subagents.patch | GP/explore hard-ban at spawn |
+| 0002-kill-workflows.patch | resolve_workflows() always false |
+| 0003-kill-foreign-cli-compat.patch | resolve_compat_config() all cells false |
+| 0004-concurrency-64.patch | host concurrent cap 64; ignore remote 4-slot pin |
+| 0005-no-explore-plan-ads.patch | do not advertise banned explore/GP as spawn types |
+| 0006-xbgst-mailbox-tools.patch | tools wrap PATH gx-teams/xbgst-mailbox; JSONL still a log |
 
 Resolve: `GROK_BIN` → `grok-titanium` → `grok`. Same ban; first livepatch iteration is the host binary. The PATH name is `grok-titanium`, not a HOST.md-only alias.
 
