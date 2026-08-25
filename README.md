@@ -11,6 +11,7 @@ Hard-ban Grok Build general-purpose/explore, hard-kill workflows, hard-kill fore
 | 0003-kill-foreign-cli-compat.patch | resolve_compat_config() all cells false |
 | 0004-concurrency-64.patch | host concurrent cap 64; ignore remote 4-slot pin |
 | 0005-no-explore-plan-ads.patch | do not advertise banned explore/GP as spawn types |
+| 0007-kill-session-recap.patch | `/recap` + auto return-from-away off; remote cannot re-enable |
 | 0006-xbgst-mailbox-tools.patch | tools wrap PATH gx-teams/xbgst-mailbox; JSONL still a log |
 
 Native `.grok` / `.agents` discovery is unaffected.
