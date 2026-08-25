@@ -22,11 +22,12 @@ Native `.grok` / `.agents` discovery is unaffected.
 git clone https://github.com/VeigaPunk/grok-build-livepatch.git
 cd grok-build-livepatch
 ./scripts/check-and-patch.sh
-# Manual patching is the default. Optional 6h scheduling and CLI links:
-./scripts/install-timer.sh --link-bin   # ~/.grok/bin/grok + grok-titanium
+# Manual patching is the default. Bare install-timer.sh refuses (command-only).
+./scripts/install-timer.sh --link-bin        # ~/.grok/bin/grok + grok-titanium
+# ./scripts/install-timer.sh --install-timer  # opt-in 6h cargo timer; do not use on a pinned 1.0.6 host
 ```
 
-`--link-bin` lands **grok-titanium** on PATH (`~/.local/bin/grok-titanium` → livepatched ELF).
+`--link-bin` lands **grok-titanium** on PATH (`~/.local/bin/grok-titanium` → livepatched ELF). Livepatch apply stays command-only unless you pass `--install-timer`.
 
 Config: [docs/cli-config.toml](docs/cli-config.toml)
 
