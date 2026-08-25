@@ -6,7 +6,7 @@ Hard-ban Grok Build general-purpose/explore, hard-kill workflows, hard-kill fore
 
 | Patch | Effect |
 |-------|--------|
-| 0001-ban-generic-subagents.patch | GP/explore hard-ban at spawn |
+| 0001-ban-generic-subagents.patch | GP/explore/plan hard-ban at spawn |
 | 0002-kill-workflows.patch | resolve_workflows() always false |
 | 0003-kill-foreign-cli-compat.patch | resolve_compat_config() all cells false |
 | 0004-concurrency-64.patch | host concurrent cap 64; ignore remote 4-slot pin |
